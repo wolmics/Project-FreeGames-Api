@@ -35,6 +35,13 @@ class StatisticsSettings:
     public_statistics: bool
 
 
+@dataclass
+class LocationSettings:
+    country_code: str
+    locale: str
+    currency_code: str
+
+
 class ConfigError(Exception):
     """Raised when required config sections/keys are missing or invalid."""
 
@@ -97,6 +104,23 @@ class Config:
         )
 
     @staticmethod
+    def get_location() -> LocationSettings:
+        """Reads the region used for store queries.
+
+        The [location] section is optional; missing keys fall back to Germany.
+        """
+        config = Config.read_config()
+        if not config.has_section("location"):
+            return LocationSettings(country_code="DE", locale="de-DE", currency_code="EUR")
+
+        section = config["location"]
+        return LocationSettings(
+            country_code=section.get("country_code", "DE").strip().upper(),
+            locale=section.get("locale", "de-DE").strip(),
+            currency_code=section.get("currency_code", "EUR").strip().upper(),
+        )
+
+    @staticmethod
     def get_statistics() -> StatisticsSettings:
         config = Config.read_config()
         section = Config._section(config, "statistics")
@@ -115,6 +139,11 @@ class Config:
             raise ConfigError(
                 f"Key 'error_tries' in section '[general]' must be an integer."
             ) from exc
+
+        if error_tries < 1:
+            raise ConfigError(
+                f"Key 'error_tries' in section '[general]' must be 1 or higher."
+            )
 
         return GeneralSettings(
             enabled=section.getboolean("enabled", fallback=False),

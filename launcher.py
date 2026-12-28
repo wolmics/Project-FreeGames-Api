@@ -32,51 +32,62 @@ class Runtime:
         self.scans = {"epicgames": epicgames_scan, "steam": steam_scan, "gog": gog_scan}
         self.settings = Config.get_general_settings()
 
-    def run(self) -> None:
-
+    def run(self) -> int:
         logger.info("Now scanning for free games...")
 
-        for _ in range(0, self.settings.error_tries):
-            try:
-                free_games, success = self._scan()
+        try:
+            free_games, success = self._scan()
 
-                self.status_manager.after_run(success)
+            self.status_manager.after_run(success)
+            if success:
+                self._save_games(free_games)
+
+            if Config.get_statistics().update_statistics:
                 self.statistics.update(free_games, success)
-                if success:
-                    self._save_games(free_games)
-                    return
 
-            except KeyboardInterrupt:
-                logger.debug("Caught KeyboardInterrupt, exiting.")
-                return
-            except Exception as e:
-                logger.error("There was an error with the api: %s", e)
-                logger.error(traceback.format_exc())
-
-            sleep(180)
-        logger.critical(
-            "There are multiple errors with the FreeGames api. Please fix instant!"
-        )
+            if not success:
+                logger.critical(
+                    "All free games scans failed. The old games.json was kept."
+                )
+                return 1
+            return 0
+        except KeyboardInterrupt:
+            logger.debug("Caught KeyboardInterrupt, exiting.")
+            return 130
+        except Exception as e:
+            logger.error("There was an error with the api: %s", e)
+            logger.error(traceback.format_exc())
+            return 1
 
     def _scan(self) -> tuple[list[Game], bool]:
         self.timer.start("total_duration")
 
         free_games = []
-        for name, function in self.scans.items():
-            self.timer.start(name)
+        successful_stores = 0
+        for store_name, function in self.scans.items():
+            self.timer.start(store_name)
 
-            try:
-                scanned_games = function()
-                free_games.extend(scanned_games)
-            except Exception as e:
-                logger.error("There was an error with the api : %s", e)
+            for attempt in range(self.settings.error_tries):
+                try:
+                    scanned_games = function()
+                    free_games.extend(scanned_games)
+                    successful_stores += 1
+                    break
+                except Exception as e:
+                    logger.error(
+                        "There was an error with the api %s: %s", store_name, e
+                    )
+                    logger.debug(traceback.format_exc())
+                    # Sleep only when another try follows.
+                    if attempt < self.settings.error_tries - 1:
+                        sleep(180)
 
-            duration = self.timer.stop(name, log=True)
-            self.statistics.dump(f"{name}_duration", duration)
+            duration = self.timer.stop(store_name, log=True)
+            self.statistics.dump(f"{store_name}_duration", duration)
 
         total_duration = self.timer.stop("total_duration", log=True)
         self.statistics.dump("total_duration", total_duration)
-        return free_games, True
+        return free_games, successful_stores > 0
 
     @staticmethod
     def _save_games(free_games: list[Game]) -> None:
@@ -118,7 +129,7 @@ if __name__ == "__main__":
         statistics = Statistics()
 
         runtime = Runtime(statistics, timer, status_manager)
-        runtime.run()
+        exit(runtime.run())
 
     else:
         logger.info("The FreeGames API has not been enabled.")

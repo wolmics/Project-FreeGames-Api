@@ -3,7 +3,11 @@ import re
 import html
 from datetime import datetime, timezone
 
+from config import Config
 from structures import Game
+
+REQUEST_TIMEOUT = 20
+CURRENCY_SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
 
 sections_api = "https://sections.gog.com/v1/pages/2f?countryCode={country_code}&locale={locale}&currencyCode={currency_code}"
 giveaway_api = "https://sections.gog.com/v1/pages/2f/sections/{sectionId}?countryCode={country_code}&locale={locale}&currencyCode={currency_code}"
@@ -14,6 +18,12 @@ class GoodOldGames:
         self.country_code = country_code
         self.locale = locale
         self.currency_code = currency_code
+        self.session = requests.Session()
+
+    def _get(self, url: str, params: dict | None = None) -> requests.Response:
+        response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        return response
 
     def get_free_games(self) -> list[Game]:
         section_ids = self.get_section_ids()
@@ -27,7 +37,7 @@ class GoodOldGames:
                 Game(
                     name = raw_game["title"],
                     description = self.get_description(raw_game["id"]),
-                    link = "https://www.gog.com/de/game/" + raw_game["slug"],
+                    link = f"https://www.gog.com/{self._link_language()}/game/{raw_game['slug']}",
                     image = raw_game["coverHorizontal"],
                     expiration = self.get_expiration(raw_data["endDate"]),
                     normal_price = self.get_price(raw_game),
@@ -43,7 +53,7 @@ class GoodOldGames:
             currency_code=self.currency_code
         )
 
-        response = requests.get(request_url).json()
+        response = self._get(request_url).json()
         sections = response["sections"]
 
         section_ids = []
@@ -60,13 +70,15 @@ class GoodOldGames:
             locale=self.locale,
             currency_code=self.currency_code
         )
-        response = requests.get(request_url).json()
+        response = self._get(request_url).json()
 
         return response["properties"]
 
     def get_description(self, game_id: str) -> str:
-        response = requests.get(f"https://api.gog.com/products/{game_id}", params={"expand": "description", "locale": self.locale, }, timeout=15, )
-        response.raise_for_status()
+        response = self._get(
+            f"https://api.gog.com/products/{game_id}",
+            params={"expand": "description", "locale": self.locale},
+        )
 
         description = response.json()["description"]["lead"]
 
@@ -77,10 +89,16 @@ class GoodOldGames:
         # Collapse newlines and repeated whitespace
         return re.sub(r"\s+", " ", description).strip()
 
-    @staticmethod
-    def get_price(raw_game) -> str:
-        price = raw_game["price"]["baseMoney"]["amount"]
-        return price + "€"
+    def _link_language(self) -> str:
+        """Returns the language part of the locale, e.g. 'de' from 'de-DE'."""
+        return self.locale.split("-")[0].lower() or "en"
+
+    def get_price(self, raw_game) -> str:
+        price = ((raw_game.get("price") or {}).get("baseMoney") or {}).get("amount")
+        if price is None:
+            return ""
+        symbol = CURRENCY_SYMBOLS.get(self.currency_code, f" {self.currency_code}")
+        return str(price).replace(",", ".") + symbol
 
     @staticmethod
     def get_expiration(raw_date: str) -> str:
@@ -90,7 +108,12 @@ class GoodOldGames:
 
 def scan() -> list[Game]:
     """Returns a list of Game objects."""
-    gog_object = GoodOldGames()
+    location = Config.get_location()
+    gog_object = GoodOldGames(
+        country_code=location.country_code,
+        locale=location.locale,
+        currency_code=location.currency_code,
+    )
     return gog_object.get_free_games()
 
 

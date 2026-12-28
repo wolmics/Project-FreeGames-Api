@@ -4,14 +4,14 @@ from os import makedirs
 from json import loads, dumps, JSONDecodeError
 from pathlib import Path
 from dataclasses import dataclass, asdict
-from datetime import datetime
+from datetime import datetime, timezone
 
 from config import Config
 
 @dataclass
 class Status:
     last_scan: str
-    error: bool
+    successfully: bool
     message: str
 
 class StatusManager:
@@ -36,7 +36,7 @@ class StatusManager:
 
     def after_run(self, success: bool) -> None:
         """Sets the status after a run"""
-        self._add('last_scan', datetime.now().isoformat())
+        self._add('last_scan', datetime.now(timezone.utc).isoformat())
         self._add('successfully', success)
 
     """ Private functions """
@@ -51,7 +51,7 @@ class StatusManager:
         except JSONDecodeError:
             data = asdict(Status(
                 last_scan='',
-                error=False,
+                successfully=False,
                 message=self._read_message_backup(),
             ))
 
@@ -80,20 +80,28 @@ class StatusManager:
         self.status_message_path.write_text(message, encoding='utf-8')
 
     def _read_message_backup(self) -> str:
-        """Reads the backed-up status message, or '' if none exists yet"""
+        """Reads the backed-up status message, or the config default if none exists yet"""
         if self.status_message_path.exists():
             return self.status_message_path.read_text(encoding='utf-8')
-        return ''
+        return Config.get_general_settings().api_status_message
 
     """ Static private functions """
 
     @staticmethod
     def _dict_to_status(status_dict: dict) -> Status:
-        """Converts a dict to a Status object"""
+        """Converts a dict to a Status object.
+
+        Old status files use the key 'error' instead of 'successfully'.
+        """
+        if 'successfully' in status_dict:
+            successfully = bool(status_dict['successfully'])
+        else:
+            successfully = not bool(status_dict.get('error', False))
+
         return Status(
-            status_dict['last_scan'],
-            status_dict['error'],
-            status_dict['message'],
+            status_dict.get('last_scan', ''),
+            successfully,
+            status_dict.get('message', ''),
         )
 
     def _file_check(self, path: Path) -> None:
@@ -101,7 +109,7 @@ class StatusManager:
         if not path.exists():
             default_status = Status(
                 last_scan='',
-                error=False,
+                successfully=False,
                 message=self._read_message_backup(),
             )
             path.write_text(dumps(asdict(default_status), indent=4), encoding='utf-8')

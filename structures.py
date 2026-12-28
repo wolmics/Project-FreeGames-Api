@@ -11,9 +11,9 @@ class Game:
     description: str
 
     link: str
-    image: str
+    image: str | None
 
-    expiration: str
+    expiration: str | None
     normal_price: str
 
     shop: str

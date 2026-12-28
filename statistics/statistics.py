@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field, asdict
 from json import dumps, loads
 from typing import Optional
+import re
 
 from structures import Game
 
@@ -150,21 +151,60 @@ class Statistics:
                 else min(item.minimum_scantime, duration)
             )
 
+    @staticmethod
+    def parse_price_cents(price_text: str | None) -> int:
+        """Converts a price text like '29,99 €' or '$16.79' to cents.
+
+        Returns 0 when the text has no usable number.
+        """
+        if not price_text:
+            return 0
+
+        cleaned = re.sub(r"[^0-9,.]", "", price_text)
+        if not cleaned:
+            return 0
+
+        if "," in cleaned and "." in cleaned:
+            # Both separators: the last one is the decimal separator.
+            if cleaned.rfind(",") > cleaned.rfind("."):
+                cleaned = cleaned.replace(".", "").replace(",", ".")
+            else:
+                cleaned = cleaned.replace(",", "")
+        elif "," in cleaned:
+            # A comma followed by 1-2 digits at the end is a decimal comma.
+            if re.search(r",\d{1,2}$", cleaned):
+                cleaned = cleaned.replace(",", ".")
+            else:
+                cleaned = cleaned.replace(",", "")
+        elif cleaned.count(".") > 1:
+            # Multiple dots can only be thousands separators.
+            cleaned = cleaned.replace(".", "")
+        elif re.search(r"\.\d{3}$", cleaned) and len(cleaned.split(".")[0]) <= 3:
+            # A single dot before exactly 3 digits is a thousands separator.
+            cleaned = cleaned.replace(".", "")
+
+        try:
+            return round(float(cleaned) * 100)
+        except ValueError:
+            return 0
+
     def update_money(self, free_games: list[Game]) -> None:
         """Updates all the money items."""
         for game in free_games:
             if not self.is_game_new(game):
                 continue
 
-            price = int(game.normal_price.replace("€", "").replace(".", ""))
+            price = self.parse_price_cents(game.normal_price)
 
             avg_money = self.stats.average_money
             avg_money.total_money += price
             avg_money.maximum_price = max(avg_money.maximum_price, price)
 
             shop_avg = next(
-                s for s in self.stats.average_money_store if s.name == game.shop
+                (s for s in self.stats.average_money_store if s.name == game.shop), None
             )
+            if shop_avg is None:
+                continue
             shop_avg.total_money += price
             shop_avg.maximum_price = max(shop_avg.maximum_price, price)
 

@@ -3,7 +3,10 @@ from datetime import datetime, timezone
 
 import requests
 
+from config import Config
 from structures import Game
+
+REQUEST_TIMEOUT = 20
 
 
 class Steam:
@@ -19,7 +22,9 @@ class Steam:
         )
 
     def _get(self, url, params=None):
-        return self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        return response
 
     def get_free_games(self, country_code: str = "DE") -> list[Game]:
         """Returns a list of free (100%-off / free-to-keep) games from Steam."""
@@ -44,7 +49,7 @@ class Steam:
             description = basic_info.get("short_description")
             link = f"https://store.steampowered.com/app/{appid}"
             image = self.resolve_header_image(appid, assets)
-            normal_price = purchase_option.get("formatted_original_price").replace(",", ".")
+            normal_price = (purchase_option.get("formatted_original_price") or "").replace(",", ".")
             expiration = self.get_expiration(purchase_option)
 
             games.append(
@@ -129,9 +134,10 @@ class Steam:
                 return f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/{filename}"
         return None
 
-def scan():
+def scan() -> list[Game]:
+    location = Config.get_location()
     s = Steam()
-    return s.get_free_games()
+    return s.get_free_games(country_code=location.country_code)
 
 
 if __name__ == "__main__":

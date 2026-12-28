@@ -23,10 +23,13 @@ class Timer:
         return timer_id
 
     def stop(self, timer_id: str, log=False) -> float:
-        """Stops a timer with its id."""
+        """Stops a timer with its id and removes it from the list."""
         end = time()
 
         timer = self.get(timer_id)
+        if not timer:
+            return 0.0
+        self.timers.remove(timer)
         start = timer["start"]
 
         duration = round(end - start, 2)
@@ -36,8 +39,11 @@ class Timer:
         return duration
 
     def get(self, timer_id: str) -> dict:
-        """Gets the start, stop and duration time of a timer."""
-        for timer in self.timers:
+        """Gets the start, stop and duration time of a timer.
+
+        Returns the most recently started timer when an id was used more than once.
+        """
+        for timer in reversed(self.timers):
             if timer["id"] == timer_id:
                 return timer
         return {}

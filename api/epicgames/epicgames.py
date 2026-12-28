@@ -5,21 +5,37 @@ from urllib.parse import quote
 
 import cloudscraper
 
+from config import Config
 from structures import Game
 
 from api.epicgames.epicgames_graphql import GRAPHQL_URL, SCAN_QUERY, DETAILS_QUERY
+
+# Locale prefixes that Epic Games Store accepts in product URLs.
+EPIC_URL_LOCALES = {
+    "ar", "de", "en-US", "es-ES", "es-MX", "fr", "it", "ja", "ko",
+    "pl", "pt-BR", "ru", "th", "tr", "zh-CN", "zh-Hant",
+}
+
+# Fallbacks for locales that Epic has no URL prefix for.
+LANGUAGE_DEFAULTS = {
+    "en": "en-US",
+    "es": "es-ES",
+    "pt": "pt-BR",
+    "zh": "zh-CN",
+}
 
 class EpicgamesGraphql:
     """Scans Epic Games Store promotions for games that are normally paid
     but are currently free (excludes permanently free-to-play games)."""
 
-    def __init__(self):
+    def __init__(self, country_code: str = "DE", locale: str = "de-DE"):
+        self.country_code = country_code
+        self.locale = locale
         self.scraper = self._build_scraper()
 
     # Setup
 
-    @staticmethod
-    def _build_scraper():
+    def _build_scraper(self):
         scraper = cloudscraper.create_scraper(
             browser={
                 "browser": "chrome",
@@ -32,11 +48,12 @@ class EpicgamesGraphql:
             allow_brotli=True,
         )
 
+        url_locale = self._url_locale(self.locale)
         scraper.headers.update(
             {
-                "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Accept-Language": f"{self.locale},{url_locale};q=0.9,en-US;q=0.8,en;q=0.7",
                 "Origin": "https://store.epicgames.com",
-                "Referer": "https://store.epicgames.com/de/free-games",
+                "Referer": f"https://store.epicgames.com/{url_locale}/free-games",
             }
         )
 
@@ -44,8 +61,13 @@ class EpicgamesGraphql:
 
     # Public API
 
-    def get_free_games(self, country_code: str = "DE", locale="de-DE") -> list:
+    def get_free_games(
+        self, country_code: str | None = None, locale: str | None = None
+    ) -> list:
         """Returns a list of Game objects for all currently free promotions."""
+        country_code = country_code or self.country_code
+        locale = locale or self.locale
+
         raw_candidates = self._fetch_zero_priced_games(country=country_code, locale=locale)
         free_games = [e for e in raw_candidates if self._is_actually_free(e)]
 
@@ -54,7 +76,7 @@ class EpicgamesGraphql:
             info = self._fetch_game_information(candidate.get("namespace"), candidate.get("id"), country_code, locale)
             if info is None:
                 continue
-            games.append(self._extract_game_data(info))
+            games.append(self._extract_game_data(info, locale))
 
         return games
 
@@ -122,12 +144,12 @@ class EpicgamesGraphql:
 
     # Parsing
 
-    def _extract_game_data(self, game_info: dict) -> Game:
+    def _extract_game_data(self, game_info: dict, locale: str | None = None) -> Game:
         """Builds a Game object from raw catalog offer data."""
         return Game(
-            name=game_info["title"],
-            description=game_info["description"],
-            link=self._create_game_link(game_info),
+            name=game_info.get("title") or "",
+            description=game_info.get("description") or "",
+            link=self._create_game_link(game_info, locale),
             image=self._get_game_picture(game_info),
             expiration=self._get_expiration(game_info),
             normal_price=self._get_normal_price(game_info),
@@ -142,31 +164,54 @@ class EpicgamesGraphql:
         discount_price = total_price.get("discountPrice")
         return original_price not in (None, 0) and discount_price == 0
 
-    @staticmethod
-    def _create_game_link(game_info: dict) -> str:
-        """Builds the store URL for a game from its slug."""
-        base_url = "https://store.epicgames.com/en-UK/p/"
+    def _url_locale(self, locale: str | None = None) -> str:
+        """Returns a locale prefix that Epic accepts in store URLs."""
+        locale = (locale or self.locale or "").strip()
+        if locale in EPIC_URL_LOCALES:
+            return locale
 
-        offer_mappings = game_info["offerMappings"]
+        language = locale.split("-")[0].lower()
+        if language in LANGUAGE_DEFAULTS:
+            return LANGUAGE_DEFAULTS[language]
+        if language in EPIC_URL_LOCALES:
+            return language
+        return "en-US"
+
+    def _create_game_link(self, game_info: dict, locale: str | None = None) -> str:
+        """Builds the store URL for a game from its slug."""
+        base_url = f"https://store.epicgames.com/{self._url_locale(locale)}/p/"
+
+        offer_mappings = game_info.get("offerMappings") or []
         slug = (
-            game_info["productSlug"]
-            or (offer_mappings[0]["pageSlug"] if offer_mappings else None)
-            or quote(game_info["title"].lower().replace(" ", "-"))
+            game_info.get("productSlug")
+            or (offer_mappings[0].get("pageSlug") if offer_mappings else None)
+            or quote((game_info.get("title") or "").lower().replace(" ", "-"))
         )
         return base_url + slug
 
     @staticmethod
     def _get_game_picture(game_info: dict) -> str:
         """Returns the OfferImageWide picture URL, if one exists."""
-        for picture in game_info["keyImages"]:
-            if picture["type"] == "OfferImageWide":
-                return picture["url"]
+        for picture in game_info.get("keyImages") or []:
+            if picture.get("type") == "OfferImageWide":
+                return picture.get("url")
         return "No Image Found..."
 
     @staticmethod
-    def _get_expiration(game_info: dict) -> str:
+    def _get_expiration(game_info: dict) -> str | None:
         """Returns the promotion's end date as an ISO 8601 UTC string."""
-        raw_date = game_info["promotions"]["promotionalOffers"][0]["promotionalOffers"][0]["endDate"]
+        promotions = game_info.get("promotions") or {}
+        promo_offers = promotions.get("promotionalOffers") or []
+        if not promo_offers:
+            return None
+
+        offers = promo_offers[0].get("promotionalOffers") or []
+        if not offers:
+            return None
+
+        raw_date = offers[0].get("endDate")
+        if not raw_date:
+            return None
 
         dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
         dt = dt.astimezone(timezone.utc)
@@ -176,15 +221,17 @@ class EpicgamesGraphql:
     @staticmethod
     def _get_normal_price(game_info: dict) -> str:
         """Returns the formatted normal (non-discounted) price."""
-        return (
-            game_info["price"]["totalPrice"]["fmtPrice"]["originalPrice"]
-            .replace("\xa0", "")
-            .replace(",", ".")
-        )
+        total_price = (game_info.get("price") or {}).get("totalPrice") or {}
+        fmt_price = total_price.get("fmtPrice") or {}
+        raw_price = fmt_price.get("originalPrice") or ""
+        return raw_price.replace("\xa0", "").replace(",", ".")
 
 
 def scan() -> list[Game]:
-    epicgames = EpicgamesGraphql()
+    location = Config.get_location()
+    epicgames = EpicgamesGraphql(
+        country_code=location.country_code, locale=location.locale
+    )
     return epicgames.get_free_games()
 
 if __name__ == "__main__":
